@@ -17,8 +17,8 @@
 services:
   openwa:
     # Digest-pinned: the tag alone can be moved to different content.
-    # ghcr.io/rmyndharis/openwa:0.41.4
-    image: ghcr.io/rmyndharis/openwa:0.41.4@sha256:08f175e2c2752268b524a7281a120342c6f541d84e6a3dd9bc3ad7a7fce530bd
+    # ghcr.io/rmyndharis/openwa:0.41.5
+    image: ghcr.io/rmyndharis/openwa:0.41.5@sha256:1366b26607d3efcb3a2aeb9c342c919fa97e689e272368035e84912dd3811407
     restart: unless-stopped
     # The web UI and the REST API are the same port. OpenMasjidOS reads the FIRST
     # published port to find the gateway, so this must stay first and stay published.
