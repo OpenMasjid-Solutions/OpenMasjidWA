@@ -29,8 +29,9 @@ description: |
   ever sees this gateway's key.
 
   That matters because the risk below belongs to the *number*, not to any one app:
-  OpenMasjidOS therefore keeps a single, paced, one-at-a-time send queue for the
-  whole masjid, with quiet hours and a warm-up period for a newly linked number.
+  OpenMasjidOS therefore keeps a single queue for the whole masjid and sends one
+  message at a time, showing "typing…" first. It does **not** limit how many messages
+  go out, or hold them overnight. The more people you message, the higher the risk.
 
   ## ⚠️ Please read before you link a number
 
@@ -59,32 +60,28 @@ description: |
 
   ## Setting it up
 
-  1. Install this app. Invent a long random **gateway key** when asked, and keep it
-     somewhere safe — it is applied when the app first starts, so editing it later
-     will not replace it. To change it, use this app's own **API keys** screen.
-  2. Open this app once (the **Open** button) and create a session: **Sessions →
-     New**. Name it anything — `masjid` is fine.
-  3. Press **Start** on that session. This step is easy to miss and nothing works
-     without it: a session that has only been created has no connection behind it
-     yet, so linking fails and OpenMasjidOS can only report `gateway returned 400`.
-  4. Press **View** on the session and copy the **Session ID** from the details
-     panel — all of it. The session card shows only the first few characters, which
-     is not enough. It is a long code like
-     `3f2a1b4c-9d2e-4f6a-b8c1-0d5e7a9f2b3c`, not the name you typed.
-  5. In **OpenMasjidOS → Settings → WhatsApp**, paste the gateway key and that
-     Session ID, then link your number with the pairing code it gives you.
+  Everything happens in **OpenMasjidOS → Settings → WhatsApp**.
 
-  Steps 2–4 are a one-time detour into this app's own screen, and we would rather
-  they weren't: OpenWA has no way to create or start a session from its settings,
-  and only it can mint the Session ID. Everything after that happens in
-  OpenMasjidOS, and you should not need to come back here.
+  1. Switch on **Send messages over WhatsApp**, then press **Install OpenWA** (that is
+     this app). Invent a long random **gateway key** when asked, and keep it somewhere
+     safe — it is applied when the app first starts, so editing it later will not
+     replace it.
+  2. Back in **Settings → WhatsApp**, paste the same key into **OpenWA key** and press
+     **Save**.
+  3. Under **Link your phone**, enter the number to send from and press **Get a code**.
+     On that phone, open WhatsApp → **Settings → Linked devices → Link with phone
+     number** and type the code.
+
+  **Do not create a session or link a phone on this app's own screen.** OpenMasjidOS
+  makes the one connection it needs, and a second one gets in its way.
 
   ## Kept on your network
 
   The gateway is reachable on the masjid's own network only. It is deliberately not
   offered over the internet — it holds a live, logged-in WhatsApp session, and that
-  is not something to publish. Keep the gateway key secret; anyone on your network
-  who has it can send as your number.
+  is not something to publish. Keep the gateway key secret: anyone on your network
+  who has it can **read the chats** on the linked number as well as send as it. The
+  gateway also keeps its own record of messages, on your server.
 
   ## Credits
 
