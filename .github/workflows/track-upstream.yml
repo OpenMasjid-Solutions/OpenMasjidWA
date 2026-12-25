@@ -27,10 +27,6 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    env:
-      # Job level on purpose: a step's `if:` cannot read the `secrets` context, and
-      # cannot read an `env:` declared on that same step either.
-      CATALOG_DISPATCH_TOKEN: ${{ secrets.CATALOG_DISPATCH_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,8 +51,8 @@ jobs:
       - name: Check what the edit produced
         if: steps.sync.outputs.changed == 'true'
         run: |
-          npm install --no-save --silent yaml
-          node scripts/check-package.mjs
+          npm ci --ignore-scripts
+          npm run check
 
       - name: Commit to dev
         if: steps.sync.outputs.changed == 'true'
@@ -75,12 +71,20 @@ jobs:
 
       # Optional: nudge the catalog to rebuild now instead of waiting for its hourly
       # cron. Needs a PAT with `repo` on OpenMasjidAPPS in CATALOG_DISPATCH_TOKEN;
-      # without the secret this step is skipped and the hourly rebuild still picks the
+      # without the secret this step does nothing and the hourly rebuild still picks the
       # change up — the schedule is the floor under this, not the other way round.
       - name: Ask the catalog to rebuild
-        if: steps.sync.outputs.changed == 'true' && env.CATALOG_DISPATCH_TOKEN != ''
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          # This step only: the token can write to the production catalog, so no step that
+          # runs third-party code may see it. (`if:` cannot read secrets, hence the shell test.)
+          CATALOG_DISPATCH_TOKEN: ${{ secrets.CATALOG_DISPATCH_TOKEN }}
         run: |
-          curl -sS -X POST \
+          if [ -z "$CATALOG_DISPATCH_TOKEN" ]; then
+            echo "No CATALOG_DISPATCH_TOKEN; the hourly catalog rebuild will pick this up."
+            exit 0
+          fi
+          curl --fail -sS -X POST \
             -H "Authorization: Bearer $CATALOG_DISPATCH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             https://api.github.com/repos/OpenMasjid-Solutions/OpenMasjidAPPS/dispatches \

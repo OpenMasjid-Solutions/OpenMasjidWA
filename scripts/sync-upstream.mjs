@@ -28,12 +28,15 @@
  *  3. It keeps the dev version strictly AHEAD of the newest stable tag, because the
  *     catalog's freshness floor silently falls a dev entry back to stable otherwise —
  *     which would look exactly like "the update pipeline works" while shipping nothing.
+ *  4. It never moves backwards, and never accepts new content under a version it has
+ *     already pinned. Both stop the job with an error, for a person to look at.
  *
  * Usage: node scripts/sync-upstream.mjs [--dry-run]
  * Exits 0 with no changes when already current (the normal outcome).
  */
 import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 const UPSTREAM = 'rmyndharis/OpenWA';
 const IMAGE_REPO = 'rmyndharis/openwa'; // GHCR path is lowercase
@@ -100,19 +103,46 @@ async function resolveImage(version) {
   return { digest, arches };
 }
 
+/** "1.2.3" → [1, 2, 3], or null for anything that is not a plain X.Y.Z (a prerelease included). */
+const parseVersion = (v) => /^(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number) ?? null;
+
+/** Negative when a < b, 0 when equal, positive when a > b. */
+const compareVersions = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+/**
+ * The newest plain vX.Y.Z among these tags. Prerelease tags are skipped, not parsed: git
+ * sorts v0.3.0-dev.1 above v0.2.0, so taking the first tag would hide the real stable one.
+ */
+export function newestStable(tags) {
+  const stable = tags.filter((t) => t.startsWith('v')).map((t) => parseVersion(t.slice(1))).filter(Boolean);
+  return stable.sort(compareVersions).at(-1) ?? null;
+}
+
 /** The newest stable release of THIS repo, so the dev version can stay ahead of it. */
 function newestStableTag() {
   try {
-    const out = execFileSync('git', ['tag', '--list', 'v*.*.*', '--sort=-v:refname'], {
-      encoding: 'utf8',
-    });
-    const tag = out.split('\n').map((s) => s.trim()).filter(Boolean)[0];
-    if (!tag) return null;
-    const parts = tag.replace(/^v/, '').split('.').map(Number);
-    return parts.length === 3 && parts.every(Number.isInteger) ? parts : null;
+    return newestStable(execFileSync('git', ['tag', '--list', 'v*'], { encoding: 'utf8' }).split(/\r?\n/));
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether to move from the pinned image to upstream's latest: false when already current,
+ * true to update. Throws when the move needs a person: an older version (the gateway's
+ * database may already be migrated past it), or a published tag whose content changed.
+ */
+export function shouldUpdate(currentImage, version, digest) {
+  const [, tag, pinned] = /:([^:@/]+)@(sha256:[0-9a-f]{64})$/.exec(currentImage) ?? [];
+  const current = parseVersion(tag ?? '');
+  if (!current) throw new Error(`pinned image ${JSON.stringify(currentImage)} is not <repo>:X.Y.Z@sha256:… — refusing to guess`);
+  const order = compareVersions(parseVersion(version), current);
+  if (order < 0) throw new Error(`upstream's latest is ${version}, older than the pinned ${tag} — refusing to downgrade`);
+  if (digest === pinned) return false;
+  if (order === 0) {
+    throw new Error(`upstream's ${version} image changed after release (pinned ${pinned}, now ${digest}) — refusing it until someone has looked at why`);
+  }
+  return true;
 }
 
 /**
@@ -121,18 +151,14 @@ function newestStableTag() {
  * otherwise the catalog's freshness floor would quietly serve stable instead, and the
  * dev channel would look updated while being a release behind.
  */
-function nextDevVersion(current, stable) {
+export function nextDevVersion(current, stable) {
   const m = /^(\d+)\.(\d+)\.(\d+)-dev\.(\d+)$/.exec(current);
-  if (!m) die(`manifest version ${JSON.stringify(current)} is not X.Y.Z-dev.N — refusing to guess`);
+  if (!m) throw new Error(`manifest version ${JSON.stringify(current)} is not X.Y.Z-dev.N — refusing to guess`);
   let [major, minor, patch, n] = m.slice(1).map(Number);
   n += 1;
   if (stable) {
-    const [sMaj, sMin, sPat] = stable;
-    const behind =
-      major < sMaj ||
-      (major === sMaj && minor < sMin) ||
-      (major === sMaj && minor === sMin && patch <= sPat);
-    if (behind) {
+    const [sMaj, sMin] = stable;
+    if (compareVersions([major, minor, patch], stable) <= 0) {
       major = sMaj;
       minor = sMin + 1;
       patch = 0;
@@ -145,51 +171,56 @@ function nextDevVersion(current, stable) {
 
 // ── run ─────────────────────────────────────────────────────────────────────────
 
-const composeText = readFileSync(COMPOSE, 'utf8');
-const manifestText = readFileSync(MANIFEST, 'utf8');
+async function main() {
+  const composeText = readFileSync(COMPOSE, 'utf8');
+  const manifestText = readFileSync(MANIFEST, 'utf8');
 
-const currentImage = /^\s*image:\s*(\S+)\s*$/m.exec(composeText)?.[1];
-if (!currentImage) die(`no image: line found in ${COMPOSE}`);
-const currentDigest = /@(sha256:[0-9a-f]{64})/.exec(currentImage)?.[1];
+  const currentImage = /^\s*image:\s*(\S+)\s*$/m.exec(composeText)?.[1];
+  if (!currentImage) die(`no image: line found in ${COMPOSE}`);
 
-const version = await latestUpstreamVersion();
-const { digest, arches } = await resolveImage(version);
+  const version = await latestUpstreamVersion();
+  const { digest, arches } = await resolveImage(version);
 
-console.log(`upstream latest : ${version}`);
-console.log(`resolved digest : ${digest}  (${arches.join(', ')})`);
-console.log(`currently pinned: ${currentDigest ?? '(none)'}`);
+  console.log(`upstream latest : ${version}`);
+  console.log(`resolved digest : ${digest}  (${arches.join(', ')})`);
+  console.log(`currently pinned: ${currentImage}`);
 
-if (digest === currentDigest) {
-  console.log('✓ already current — nothing to do.');
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'changed=false\n');
-  process.exit(0);
+  if (!shouldUpdate(currentImage, version, digest)) {
+    console.log('✓ already current — nothing to do.');
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'changed=false\n');
+    return;
+  }
+
+  const nextImage = `ghcr.io/${IMAGE_REPO}:${version}@${digest}`;
+  const currentVersion = /^version:\s*(\S+)\s*$/m.exec(manifestText)?.[1];
+  if (!currentVersion) die(`no version: line found in ${MANIFEST}`);
+  const nextVersion = nextDevVersion(currentVersion, newestStableTag());
+
+  const nextCompose = composeText
+    .replace(/^(\s*)#\s*ghcr\.io\/.*$/m, `$1# ghcr.io/${IMAGE_REPO}:${version}`)
+    .replace(/^(\s*image:\s*)\S+\s*$/m, `$1${nextImage}`);
+  const nextManifest = manifestText.replace(/^version:\s*\S+\s*$/m, `version: ${nextVersion}`);
+
+  console.log(`\nOpenWA  ${currentImage.split('@')[0].split(':').pop()} → ${version}`);
+  console.log(`package ${currentVersion} → ${nextVersion}`);
+
+  if (DRY_RUN) {
+    console.log('\n(dry run — nothing written)');
+    return;
+  }
+
+  writeFileSync(COMPOSE, nextCompose);
+  writeFileSync(MANIFEST, nextManifest);
+
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `changed=true\nupstream=${version}\nversion=${nextVersion}\ndigest=${digest}\n`,
+    );
+  }
+  console.log('\n✓ written.');
 }
 
-const nextImage = `ghcr.io/${IMAGE_REPO}:${version}@${digest}`;
-const currentVersion = /^version:\s*(\S+)\s*$/m.exec(manifestText)?.[1];
-if (!currentVersion) die(`no version: line found in ${MANIFEST}`);
-const nextVersion = nextDevVersion(currentVersion, newestStableTag());
-
-const nextCompose = composeText
-  .replace(/^(\s*)#\s*ghcr\.io\/.*$/m, `$1# ghcr.io/${IMAGE_REPO}:${version}`)
-  .replace(/^(\s*image:\s*)\S+\s*$/m, `$1${nextImage}`);
-const nextManifest = manifestText.replace(/^version:\s*\S+\s*$/m, `version: ${nextVersion}`);
-
-console.log(`\nOpenWA  ${currentImage.split('@')[0].split(':').pop()} → ${version}`);
-console.log(`package ${currentVersion} → ${nextVersion}`);
-
-if (DRY_RUN) {
-  console.log('\n(dry run — nothing written)');
-  process.exit(0);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main().catch((err) => die(err.message));
 }
-
-writeFileSync(COMPOSE, nextCompose);
-writeFileSync(MANIFEST, nextManifest);
-
-if (process.env.GITHUB_OUTPUT) {
-  appendFileSync(
-    process.env.GITHUB_OUTPUT,
-    `changed=true\nupstream=${version}\nversion=${nextVersion}\ndigest=${digest}\n`,
-  );
-}
-console.log('\n✓ written.');
